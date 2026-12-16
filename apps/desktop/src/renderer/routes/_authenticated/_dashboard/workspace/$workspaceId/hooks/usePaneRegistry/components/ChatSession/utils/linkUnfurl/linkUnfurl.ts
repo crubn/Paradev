@@ -42,6 +42,7 @@ const SERVICE_HOSTS: [RegExp, string][] = [
 	[/(^|\.)planetscale\.com$/, "planetscale"],
 	[/(^|\.)traceroot\.ai$/, "traceroot"],
 	[/(^|\.)axiom\.co$/, "axiom"],
+	[/(^|\.)grafana\.(com|net)$/, "grafana"],
 ];
 
 const FILE_EXTENSION = /[^.]\.((?=\d*[a-z])[a-z0-9]{1,8})$/i;

@@ -460,6 +460,55 @@ describe("probeIdentity", () => {
 		expect(identity.user).toEqual({ id: "usr_01", label: "h@tegon.ai" });
 	});
 
+	test("grafana_mcp reads the signed-in user from the user_info tool", async () => {
+		const userInfo = {
+			login: "harshith",
+			email: "h@tegon.ai",
+			name: "Harshith",
+			isGrafanaAdmin: false,
+			currentOrgId: 1,
+			orgs: [{ orgId: 1, name: "tegon", role: "Admin" }],
+		};
+		const calls: { url: string; method?: string; name?: string }[] = [];
+		globalThis.fetch = (async (url: string, init: RequestInit) => {
+			const body = init.body
+				? (JSON.parse(String(init.body)) as {
+						id?: number;
+						method?: string;
+						params?: { name?: string };
+					})
+				: {};
+			calls.push({ url, method: body.method, name: body.params?.name });
+			if (init.method === "DELETE") return new Response(null, { status: 204 });
+			if (body.id === undefined) return new Response(null, { status: 202 });
+			const result =
+				body.method === "tools/call"
+					? { content: [{ type: "text", text: JSON.stringify(userInfo) }] }
+					: { protocolVersion: "2025-06-18" };
+			return new Response(
+				JSON.stringify({ jsonrpc: "2.0", id: body.id, result }),
+				{
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				},
+			);
+		}) as unknown as typeof fetch;
+
+		const identity = await probeIdentity(
+			"grafana_mcp",
+			connectorMethod(requireConnector("grafana_mcp")),
+			"grafana-test",
+		);
+
+		expect(calls[2]).toEqual({
+			url: "https://mcp.grafana.com/mcp",
+			method: "tools/call",
+			name: "user_info",
+		});
+		expect(identity.account).toEqual({ id: "harshith", label: "h@tegon.ai" });
+		expect(identity.user).toEqual({ id: "harshith", label: "Harshith" });
+	});
+
 	test("sazabi_mcp reads a secret key's organization from /v1/me", async () => {
 		const calls = respond({
 			credentialType: "secret",
