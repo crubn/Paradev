@@ -59,6 +59,7 @@ import { SetUpEnvironmentButton } from "renderer/routes/_authenticated/component
 import { useDefaultCloudAgent } from "renderer/routes/_authenticated/hooks/useDefaultCloudAgent";
 import { useHostWorkspaces } from "renderer/routes/_authenticated/providers/HostWorkspacesProvider";
 import { useLocalHostService } from "renderer/routes/_authenticated/providers/LocalHostServiceProvider";
+import { dismissCloudOnboarding } from "renderer/routes/_authenticated/utils/cloudOnboardingDismissed";
 import {
 	ENVIRONMENT_SETUP_PROMPT,
 	environmentSetupAgentPrompt,
@@ -126,6 +127,7 @@ import {
 	resolveLaunchProject,
 	toLaunchProject,
 } from "./utils/resolveLaunchProject";
+import { trackProOnboardingView } from "./utils/trackProOnboardingView";
 
 const NO_HIDDEN_MODES: ReadonlySet<string> = new Set();
 
@@ -138,6 +140,8 @@ interface NewWorkspaceScreenProps {
 	preSelectedSession?: boolean;
 	/** Open targeting this host instead of the remembered one. */
 	preSelectedHostId?: string | null;
+	/** Opened by the app on start to set up cloud: shows onboarding, then the first task. */
+	preSelectedOnboarding?: boolean;
 }
 
 /**
@@ -149,6 +153,7 @@ export function NewWorkspaceScreen({
 	preSelectedProjectId,
 	preSelectedSession = false,
 	preSelectedHostId = null,
+	preSelectedOnboarding = false,
 }: NewWorkspaceScreenProps) {
 	const { t } = useLingui();
 	const isParadevShell = useParadevShell();
@@ -398,10 +403,20 @@ export function NewWorkspaceScreen({
 	const onboarding = useCloudOnboardingGate({
 		enabled: isCloudHost && !cloudNotOnPlan && !!activeOrganizationId,
 		organizationId: activeOrganizationId,
-		hasEnvironment: environmentsQuery.isSuccess
-			? environmentsQuery.data.length > 0
-			: undefined,
+		forLaunch: preSelectedOnboarding,
 	});
+	const [firstTaskFromOnboarding, setFirstTaskFromOnboarding] = useState(false);
+	const startFirstTask = useCallback(() => {
+		setFirstTaskFromOnboarding(true);
+		trackProOnboardingView("start");
+	}, []);
+	const clearOnboardingIntent = useCallback(() => {
+		void navigate({
+			to: "/new-workspace",
+			search: (prev) => ({ ...prev, onboarding: undefined }),
+			replace: true,
+		});
+	}, [navigate]);
 	const [sendAfterOnboarding, setSendAfterOnboarding] = useState(false);
 	const [heldSend, setHeldSend] = useState<{
 		fromOnboarding: boolean;
@@ -1016,7 +1031,7 @@ export function NewWorkspaceScreen({
 
 	const isStarting = isCreating || isCreatingProjectEnvironment;
 	const handleSubmit = useCallback(
-		({ fromOnboarding = false } = {}) => {
+		({ fromOnboarding = firstTaskFromOnboarding && isCloudHost } = {}) => {
 			if (isStarting) return;
 			if (needsSetup) {
 				handleGoToSetup();
@@ -1089,8 +1104,30 @@ export function NewWorkspaceScreen({
 			selectedAgent,
 			submitBlocker,
 			t,
+			firstTaskFromOnboarding,
 		],
 	);
+
+	useEffect(() => {
+		if (!isOpen || !preSelectedOnboarding) return;
+		if (!isCloudHost || cloudNotOnPlan) {
+			clearOnboardingIntent();
+			return;
+		}
+		const next = onboarding.openOnLaunch(selectedAgent);
+		if (next === "wait") return;
+		clearOnboardingIntent();
+		if (next === "none") startFirstTask();
+	}, [
+		isOpen,
+		preSelectedOnboarding,
+		isCloudHost,
+		cloudNotOnPlan,
+		onboarding.openOnLaunch,
+		selectedAgent,
+		clearOnboardingIntent,
+		startFirstTask,
+	]);
 
 	useEffect(() => {
 		if (!sendAfterOnboarding || isCloudTargetLoading) return;
@@ -1128,13 +1165,16 @@ export function NewWorkspaceScreen({
 		handleSubmit,
 	]);
 
+	const onboardingFromLaunch = onboarding.trigger === "launch";
 	const onboardingModal =
 		onboarding.steps && activeOrganizationId ? (
 			<CloudOnboardingModal
 				agentId={selectedAgent}
+				fromLaunch={onboardingFromLaunch}
 				onAccountAdded={onboarding.accountAdded}
 				onCancel={(step) => {
 					onboarding.cancel(step);
+					if (onboardingFromLaunch) return;
 					toast(
 						t({
 							message:
@@ -1142,9 +1182,14 @@ export function NewWorkspaceScreen({
 						}),
 					);
 				}}
+				onDontShowAgain={(step) => {
+					dismissCloudOnboarding();
+					onboarding.cancel(step, { dontShowAgain: true });
+				}}
 				onFinished={() => {
 					onboarding.finish();
-					setSendAfterOnboarding(true);
+					if (onboardingFromLaunch) startFirstTask();
+					else setSendAfterOnboarding(true);
 				}}
 				onRunOnThisComputer={(step) => {
 					onboarding.cancel(step);
@@ -1160,9 +1205,11 @@ export function NewWorkspaceScreen({
 					setSelectedAgent(agentId);
 					setPickedUnderCloud(true);
 					onboarding.finish();
-					setSendAfterOnboarding(true);
+					if (onboardingFromLaunch) startFirstTask();
+					else setSendAfterOnboarding(true);
 				}}
 				onStepDone={onboarding.stepDone}
+				onStepShown={onboarding.stepShown}
 				organizationId={activeOrganizationId}
 				steps={onboarding.steps}
 			/>
